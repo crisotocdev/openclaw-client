@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { storage, API_KEY, HISTORY_KEY } from "@/storage";
 import { router } from "expo-router";
 import React, {
   useEffect,
@@ -56,8 +56,6 @@ type CommandCatalog = {
   admin: string[];
 };
 
-const API_KEY = "moltbot_api";
-const HISTORY_KEY = "moltbot_cmd_history";
 const HISTORY_MAX = 10;
 const CHECK_INTERVAL_MS = 10000;
 // =========================
@@ -417,7 +415,7 @@ export default function Home() {
           recent: nextRecent,
         };
 
-        await AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(payload));
+        await storage.setItem(HISTORY_KEY, JSON.stringify(payload));
       } catch {}
     },
     [],
@@ -425,7 +423,7 @@ export default function Home() {
 
   const loadHistory = useCallback(async () => {
     try {
-      const raw = await AsyncStorage.getItem(HISTORY_KEY);
+      const raw = await storage.getItem(HISTORY_KEY);
       if (!raw) return;
 
       const parsed = JSON.parse(raw);
@@ -556,7 +554,7 @@ export default function Home() {
     setHistoryStats([]);
     setRecentHistory([]);
     try {
-      await AsyncStorage.removeItem(HISTORY_KEY);
+      await storage.removeItem(HISTORY_KEY);
     } catch {}
   }
 
@@ -664,7 +662,7 @@ export default function Home() {
 
       try {
         const storedApi =
-          (await AsyncStorage.getItem(API_KEY))?.trim() ?? "";
+          (await storage.getItem(API_KEY))?.trim() ?? "";
 
         await loadHistory();
 
@@ -740,7 +738,7 @@ export default function Home() {
 
   function renderCmdResult(data: CmdResponse) {
     const time = new Date().toLocaleTimeString();
-    const prompt = `moltbot@${String(data.role || "user").toLowerCase()} > ${data.command}${data.argument ? " " + data.argument : ""}`;
+    const prompt = `meribot@${String(data.role || "user").toLowerCase()} > ${data.command}${data.argument ? " " + data.argument : ""}`;
     const statusLine = data.ok ? "[OK]" : "[ERROR]";
 
     let body = data.response || "(sin respuesta)";
@@ -823,8 +821,8 @@ export default function Home() {
     if (cmdLoading) return;
 
     try {
-      await AsyncStorage.removeItem(API_KEY);
-      await AsyncStorage.removeItem(HISTORY_KEY);
+      await storage.removeItem(API_KEY);
+      await storage.removeItem(HISTORY_KEY);
     } catch {}
 
     await signOut();
@@ -901,7 +899,7 @@ export default function Home() {
         </Pressable>
       </View>
 
-      <Text style={styles.title}>Panel Moltbot</Text>
+      <Text style={styles.title}>MeriPanel</Text>
 
       <Text style={styles.small}>API: {base || "(no configurada)"}</Text>
 
@@ -1126,7 +1124,7 @@ export default function Home() {
           contentContainerStyle={styles.outBoxContent}
         >
           <Text style={styles.outText}>
-            {out || "moltbot@panel > esperando comando..."}
+            {out || "meribot@panel > esperando comando..."}
           </Text>
         </ScrollView>
       </View>

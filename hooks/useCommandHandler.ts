@@ -100,7 +100,7 @@ function renderCmdResult(data: CmdResponse) {
     : "";
 
   const prompt =
-    `moltbot@${role} > ${data.command}${argument}`;
+    `meribot@${role} > ${data.command}${argument}`;
 
   const statusLine = data.ok
     ? "[OK]"

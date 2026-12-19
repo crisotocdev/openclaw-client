@@ -1,9 +1,9 @@
-# Moltbot
+# MeriBot
 
-Moltbot es un sistema de control remoto doméstico compuesto por:
+MeriBot es un sistema de control remoto doméstico compuesto por:
 
-- Un backend en Rust.
-- Una aplicación cliente en React Native con Expo.
+- MeriCore, el backend en Rust.
+- MeriPanel, la aplicación cliente en React Native con Expo.
 - Autenticación mediante tokens.
 - Roles `USER` y `ADMIN`.
 - Ejecución remota de comandos autorizados.
@@ -422,7 +422,7 @@ PC con backend Rust
 ↕
 Tailscale
 ↕
-Celular con Moltbot
+Celular con MeriPanel
 ```
 
 ### Trabajo previsto
@@ -569,7 +569,7 @@ fix(home): stabilize startup and backend verification
 Antes de modificar `home.tsx`:
 
 ```powershell
-cd C:\Users\corre\Desktop\reactNativeMoltbot
+cd C:\Users\corre\Desktop\MeriPanel
 
 git status
 git branch --show-current

@@ -1,4 +1,6 @@
-# Welcome to your Expo app 👋
+# MeriPanel
+
+MeriPanel es la interfaz de MeriBot para enviar comandos a MeriCore y consultar sus resultados.
 
 This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
 

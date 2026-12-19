@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { storage, API_KEY } from "@/storage";
 import { router } from "expo-router";
 import React, { useEffect, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -14,7 +14,7 @@ export default function Login() {
 
     useEffect(() => {
         (async () => {
-            const saved = await AsyncStorage.getItem("moltbot_api");
+            const saved = await storage.getItem(API_KEY);
             if (saved && saved.trim()) setApiBase(saved.trim());
         })();
     }, []);
@@ -76,7 +76,7 @@ export default function Login() {
                 throw new Error(msg);
             }
 
-            await AsyncStorage.setItem("moltbot_api", base);
+            await storage.setItem(API_KEY, base);
             await signIn(tok);
 
             router.replace("/home");
@@ -102,7 +102,7 @@ export default function Login() {
 
     return (
         <View style={styles.container}>
-            <Text style={styles.title}>Moltbot</Text>
+            <Text style={styles.title}>MeriPanel</Text>
 
             <Text style={styles.label}>API Base</Text>
             <TextInput

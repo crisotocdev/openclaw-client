@@ -1,7 +1,5 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { storage, TOKEN_KEY, legacyTokenKey } from "@/storage";
 import { Platform } from "react-native";
-
-const TOKEN_KEY = "moltbot_token";
 
 function canUseLocalStorage() {
     try {
@@ -13,13 +11,22 @@ function canUseLocalStorage() {
 
 export async function getToken(): Promise<string | null> {
     try {
-        const t = await AsyncStorage.getItem(TOKEN_KEY);
+        const t = await storage.getItem(TOKEN_KEY);
         if (t && t.trim()) return t.trim();
     } catch { }
 
     if (Platform.OS === "web" && canUseLocalStorage()) {
         try {
-            const t = window.localStorage.getItem(TOKEN_KEY);
+            let t = window.localStorage.getItem(TOKEN_KEY);
+            if (t === null) {
+                t = window.localStorage.getItem(legacyTokenKey);
+                if (t !== null) {
+                    try {
+                        window.localStorage.setItem(TOKEN_KEY, t);
+                        window.localStorage.removeItem(legacyTokenKey);
+                    } catch { }
+                }
+            }
             return t && t.trim() ? t.trim() : null;
         } catch { }
     }
@@ -32,7 +39,7 @@ export async function setToken(token: string): Promise<void> {
     if (!cleaned) return;
 
     try {
-        await AsyncStorage.setItem(TOKEN_KEY, cleaned);
+        await storage.setItem(TOKEN_KEY, cleaned);
         return;
     } catch { }
 
@@ -45,11 +52,12 @@ export async function setToken(token: string): Promise<void> {
 
 export async function clearToken(): Promise<void> {
     try {
-        await AsyncStorage.removeItem(TOKEN_KEY);
+        await storage.removeItem(TOKEN_KEY);
     } catch { }
 
     if (Platform.OS === "web" && canUseLocalStorage()) {
         try {
+            window.localStorage.removeItem(legacyTokenKey);
             window.localStorage.removeItem(TOKEN_KEY);
         } catch { }
     }

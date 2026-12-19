@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { storage, API_KEY, TOKEN_KEY } from "@/storage";
 import { router } from "expo-router";
 import { useEffect } from "react";
 import { ActivityIndicator, View } from "react-native";
@@ -16,8 +16,8 @@ async function verifyToken(apiBase: string, token: string) {
 export default function Index() {
   useEffect(() => {
     (async () => {
-      const apiBase = (await AsyncStorage.getItem("moltbot_api"))?.trim();
-      const token = (await AsyncStorage.getItem("moltbot_token"))?.trim();
+      const apiBase = (await storage.getItem(API_KEY))?.trim();
+      const token = (await storage.getItem(TOKEN_KEY))?.trim();
 
       if (!apiBase || !token) {
         router.replace("/login");
@@ -30,7 +30,7 @@ export default function Index() {
         if (ok) {
           router.replace("/home");
         } else {
-          await AsyncStorage.removeItem("moltbot_token");
+          await storage.removeItem(TOKEN_KEY);
           router.replace("/login");
         }
       } catch {
