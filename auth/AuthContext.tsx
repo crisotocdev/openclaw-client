@@ -19,11 +19,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const t = await getToken();
 
-          console.log(
-            "TOKEN GUARDADO:",
-            t ? `${t.slice(0, 6)}...${t.slice(-4)}` : "(no existe)",
-          );
-
           setTokenState(t ?? null);
         } finally {
           setLoading(false);
@@ -38,22 +33,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             signIn: async (newToken: string) => {
                 const clean = (newToken ?? "").trim();
-                setTokenState(clean);
                 await setToken(clean);
+                setTokenState(clean);
             },
 
             signOut: async () => {
-                try {
-                    await clearToken();
-                } finally {
-                    setTokenState(null);
-                }
+                await clearToken();
+                setTokenState(null);
             },
         }),
         [tokenState, loading]
     );
 
-    return <AuthContext.Provider value={value}> {children} </AuthContext.Provider>;
+    return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

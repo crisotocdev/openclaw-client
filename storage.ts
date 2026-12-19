@@ -1,3 +1,4 @@
+import { migrateHistory } from "./history";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export const API_KEY = "meribot_api";
@@ -23,7 +24,12 @@ function enqueue<T>(key: Key, operation: () => Promise<T>) {
 }
 
 export const storage = {
-  getItem(key: Key) {
+  loadHistory() {
+    return enqueue(HISTORY_KEY, () =>
+      migrateHistory(AsyncStorage, HISTORY_KEY, legacyKeys[HISTORY_KEY]));
+  },
+
+  getItem(key: Exclude<Key, typeof HISTORY_KEY>) {
     return enqueue(key, async () => {
       const current = await AsyncStorage.getItem(key);
       if (current !== null) return current;
