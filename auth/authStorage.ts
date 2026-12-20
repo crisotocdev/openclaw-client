@@ -40,25 +40,18 @@ export async function setToken(token: string): Promise<void> {
 
     try {
         await storage.setItem(TOKEN_KEY, cleaned);
-        return;
-    } catch { }
-
-    if (Platform.OS === "web" && canUseLocalStorage()) {
-        try {
-            window.localStorage.setItem(TOKEN_KEY, cleaned);
-        } catch { }
+    } catch (error) {
+        if (Platform.OS !== "web" || !canUseLocalStorage()) throw error;
+        window.localStorage.setItem(TOKEN_KEY, cleaned);
     }
 }
 
 export async function clearToken(): Promise<void> {
     try {
         await storage.removeItem(TOKEN_KEY);
-    } catch { }
-
-    if (Platform.OS === "web" && canUseLocalStorage()) {
-        try {
-            window.localStorage.removeItem(legacyTokenKey);
-            window.localStorage.removeItem(TOKEN_KEY);
-        } catch { }
+    } catch (error) {
+        if (Platform.OS !== "web" || !canUseLocalStorage()) throw error;
+        window.localStorage.removeItem(legacyTokenKey);
+        window.localStorage.removeItem(TOKEN_KEY);
     }
 }

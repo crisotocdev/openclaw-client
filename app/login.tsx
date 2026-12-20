@@ -1,3 +1,4 @@
+import { verify } from "@/api";
 import { storage, API_KEY } from "@/storage";
 import { router } from "expo-router";
 import React, { useEffect, useState } from "react";
@@ -41,61 +42,13 @@ export default function Login() {
 
         setSaving(true);
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4000);
-
         try {
-            const res = await fetch(`${base}/auth/verify`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ token: tok }),
-                signal: controller.signal,
-            });
-
-            const text = await res.text();
-
-            let data: any = null;
-            try {
-                data = text ? JSON.parse(text) : null;
-            } catch {
-                data = text;
-            }
-
-            const isOk =
-                res.ok &&
-                data &&
-                typeof data === "object" &&
-                (data.ok === true || data.response === "TOKEN_OK");
-
-            if (!isOk) {
-                const msg =
-                    (data &&
-                        typeof data === "object" &&
-                        (data.response || data.error || data.message)) ||
-                    `Token inválido (HTTP ${res.status})`;
-                throw new Error(msg);
-            }
-
+            await verify(base, { token: tok });
             await storage.setItem(API_KEY, base);
             await signIn(tok);
-
             router.replace("/home");
-        } catch (e: any) {
-            const name = e?.name ?? "";
-            const rawMsg = (e?.message ?? "").toString();
-            const msg = rawMsg.toLowerCase();
-
-            if (name === "AbortError" || msg.includes("failed to fetch") || msg.includes("network request failed")) {
-                showError(
-                    `No se pudo conectar al backend:\n${base}\n\nAsegúrate de que el servidor Rust esté corriendo en 8080.`,
-                    "Sin conexión"
-                );
-                return;
-            }
-
-            showError(rawMsg || "Token inválido", "No autorizado");
-        } finally {
-            clearTimeout(timer);
+        } catch (error) {
+            showError(error instanceof Error ? error.message : "No se pudo iniciar sesión");
             setSaving(false);
         }
     }

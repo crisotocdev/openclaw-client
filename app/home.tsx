@@ -1,3 +1,8 @@
+import * as Clipboard from "expo-clipboard";
+import { ApiError, command, parseHelp, verify, type StatusResponse } from "@/api";
+import { fallback, fromHelp, loadCatalog, policy } from "@/catalog";
+import { confirmAction } from "@/confirm";
+import { emptyHistory, record, splitCommand } from "@/history";
 import { storage, API_KEY, HISTORY_KEY } from "@/storage";
 import { router } from "expo-router";
 import React, {
@@ -8,7 +13,6 @@ import React, {
   useCallback,
 } from "react";
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,64 +21,9 @@ import {
   View,
 } from "react-native";
 import { useAuth } from "../auth/AuthContext";
-import { useCommandHandler } from "../hooks/useCommandHandler";
+import { metrics, useCommandHandler } from "../hooks/useCommandHandler";
 
-type CmdResponse = {
-  ok: boolean;
-  role: string;
-  command: string;
-  argument: string;
-  response: string;
-};
-
-type VerifyResponse = {
-  ok?: boolean;
-  response?: string;
-  role?: string;
-  // Nuevos campos para el STATUS real
-  status?: {
-    uptime: string;
-    load: string;
-    ping: number;
-    timestamp: number;
-  };
-};
-
-type HistoryStat = {
-  command: string;
-  count: number;
-  lastUsedAt: number;
-};
-
-type StoredHistoryV2 = {
-  stats: HistoryStat[];
-  recent: string[];
-};
-
-type CommandCatalog = {
-  user: string[];
-  admin: string[];
-};
-
-const HISTORY_MAX = 10;
 const CHECK_INTERVAL_MS = 10000;
-// =========================
-// CONSTANTES
-// =========================
-
-const FALLBACK_COMMANDS: CommandCatalog = {
-  user: [
-    "PING",
-    "TIME",
-    "PROCESOS",
-    "WHOAMI",
-    "SYSINFO",
-    "STATUS",
-    "HELP",
-    "VERSION",
-  ],
-  admin: ["NOTA", "VSCODE", "CHROME", "PS"],
-};
 
 function CommandBadge({
   label,
@@ -102,80 +51,6 @@ function CommandBadge({
   );
 }
 
-function joinUrl(base: string, path: string) {
-  const b = base.endsWith("/") ? base.slice(0, -1) : base;
-  const p = path.startsWith("/") ? path : `/${path}`;
-  return `${b}${p}`;
-}
-
-function normalizeCmd(s: string) {
-  return s.trim().replace(/\s+/g, " ");
-}
-
-function dedupeKeepOrder(items: string[]) {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const it of items) {
-    const k = it.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(it);
-  }
-  return out;
-}
-
-function normalizeCommandList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-
-  return dedupeKeepOrder(
-    value
-      .filter((item): item is string => typeof item === "string")
-      .map((item) => normalizeCmd(item).toUpperCase())
-      .filter((item) => item.length > 0),
-  );
-}
-
-function normalizeHistoryCommand(s: string) {
-  return normalizeCmd(s).toUpperCase();
-}
-
-
-function sortHistoryStats(stats: HistoryStat[]) {
-  return [...stats].sort((a, b) => {
-    if (b.count !== a.count) return b.count - a.count;
-    return b.lastUsedAt - a.lastUsedAt;
-  });
-}
-
-async function postJson<T>(url: string, body: any): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  const text = await res.text();
-
-  let data: any = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text;
-  }
-
-  if (!res.ok) {
-    const msg =
-      (data &&
-        typeof data === "object" &&
-        (data.response || data.error || data.message)) ||
-      (typeof data === "string" ? data : "") ||
-      `HTTP ${res.status}`;
-    throw new Error(msg);
-  }
-
-  return data as T;
-}
-
 export default function Home() {
   const { token, signOut, loading: authLoading } = useAuth();
 
@@ -183,23 +58,21 @@ export default function Home() {
   // STATES
   // =========================
 
-  const [availableCommands, setAvailableCommands] =
-    useState<CommandCatalog>(() => ({
-      user: [...FALLBACK_COMMANDS.user],
-      admin: [...FALLBACK_COMMANDS.admin],
-    }));
-
+  const [catalog, setCatalog] = useState(() => fromHelp(fallback));
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState(emptyHistory);
+  const [historyError, setHistoryError] = useState("");
+  const [connectionError, setConnectionError] = useState("");
   const [apiBase, setApiBase] = useState("");
   const [cmd, setCmd] = useState("PING");
   const [out, setOut] = useState("");
   const [loading, setLoading] = useState(true);
   const [online, setOnline] = useState<null | boolean>(null);
-  const [historyStats, setHistoryStats] = useState<HistoryStat[]>([]);
-  const [recentHistory, setRecentHistory] = useState<string[]>([]);
   const [role, setRole] = useState("");
   const [lastCmdOk, setLastCmdOk] = useState<null | boolean>(null);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [systemStatus, setSystemStatus] = useState<any>(null);
+  const [selectedIndex, setSelectedIndex] = useState(-1);
+  const [systemStatus, setSystemStatus] = useState<StatusResponse | null>(null);
   const [initialized, setInitialized] = useState(false);
 
   // =========================
@@ -218,21 +91,7 @@ export default function Home() {
   const backendCheckPromiseRef = useRef<Promise<boolean> | null>(null);
   const commandsLoadedRef = useRef(false);
 
-  const validCommandsRef = useRef<Set<string>>(
-    new Set([
-      ...FALLBACK_COMMANDS.user,
-      ...FALLBACK_COMMANDS.admin,
-    ]),
-  );
-
-  const isValidCommand = useCallback((command: string) => {
-    const normalized = normalizeHistoryCommand(command);
-    return validCommandsRef.current.has(normalized);
-  }, []);
-
-  // =========================
-  // HELPERS
-  // =========================
+  const active = useRef(true);
 
   function appendOutput(text: string) {
     setOut((prev) => {
@@ -255,101 +114,36 @@ export default function Home() {
 
     onOk: setLastCmdOk,
 
-    onError: async (error: unknown) => {
-      const msg =
-        error instanceof Error
-          ? error.message
-          : String(error ?? "Error");
-
-      if (
-        msg.toLowerCase().includes("token") ||
-        msg.toLowerCase().includes("unauthorized") ||
-        msg.toLowerCase().includes("no autorizado")
-      ) {
-        await signOut();
-        router.replace("/login");
-        return;
+    onStatus: setSystemStatus,
+    onError: (error) => {
+      appendOutput("[ERROR] " + (error instanceof Error ? error.message : String(error)));
+      if (error instanceof ApiError && error.kind === "unauthorized") void checkBackend("unauthorized");
+      if (error instanceof ApiError && ["offline", "timeout"].includes(error.kind)) {
+        setOnline(false);
       }
-
-      Alert.alert("Error", msg);
-      setOnline(false);
     },
   });
 
-  // =========================
-  // FETCH HELP
-  // =========================
+  const allowedSuggestions = useMemo(() => catalog
+    .filter(item => role === "ADMIN" || !policy(item.name, catalog).admin)
+    .map(item => item.name), [catalog, role]);
 
-  const fetchHelp = useCallback(async (): Promise<boolean> => {
-    const data = await executeCommand("HELP", {
-      silent: true,
-    });
+  const historyStats = useMemo(() => history.stats
+    .filter(item => allowedSuggestions.includes(item.command))
+    .sort((a, b) => b.count - a.count || b.lastUsedAt - a.lastUsedAt),
+    [history, allowedSuggestions]);
+  const recentHistory = history.recent.filter(id => historyStats.some(item => item.id === id));
 
-    if (!data?.ok) return false;
-
-    try {
-      const parsed: unknown = JSON.parse(data.response);
-
-      if (!parsed || typeof parsed !== "object") {
-        console.error("HELP devolvió un formato inválido.");
-        return false;
-      }
-
-      const catalog = parsed as Record<string, unknown>;
-
-      if (
-        !Array.isArray(catalog.user) ||
-        !Array.isArray(catalog.admin)
-      ) {
-        console.error("HELP no contiene los catálogos USER y ADMIN.");
-        return false;
-      }
-
-      const user = normalizeCommandList(catalog.user);
-      const admin = normalizeCommandList(catalog.admin);
-
-      if (user.length === 0) {
-        console.error("HELP no devolvió comandos USER válidos.");
-        return false;
-      }
-
-      validCommandsRef.current = new Set([
-        ...user,
-        ...admin,
-      ]);
-
-      setAvailableCommands({
-        user,
-        admin,
-      });
-
-      commandsLoadedRef.current = true;
-      return true;
-    } catch (error) {
-      console.error("Error procesando la respuesta de HELP:", error);
-      return false;
+  const usage = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const item of historyStats) {
+      totals.set(item.command, (totals.get(item.command) ?? 0) + item.count);
     }
-  }, [executeCommand]);
-
-  // =========================
-  // SUGERENCIAS
-  // =========================
-
-  const allowedSuggestions = useMemo(() => {
-    const userCommands = availableCommands.user;
-
-    if (role.toUpperCase() === "ADMIN") {
-      return dedupeKeepOrder([
-        ...userCommands,
-        ...availableCommands.admin,
-      ]);
-    }
-
-    return [...userCommands];
-  }, [availableCommands, role]);
+    return totals;
+  }, [historyStats]);
 
   const suggestions = useMemo(() => {
-    const q = normalizeCmd(cmd).toUpperCase();
+    const q = cmd.trim().toUpperCase();
 
     if (!q) return [];
     if (q.includes(" ")) return [];
@@ -369,19 +163,19 @@ export default function Home() {
       return qi === query.length;
     };
 
-    const historyMatches = sortHistoryStats(historyStats)
+    const historyMatches = historyStats
       .map((h) => h.command)
       .filter((c) => fuzzyMatch(c, q));
 
     const baseMatches = allowedSuggestions.filter((c) => fuzzyMatch(c, q));
 
-    const combined = dedupeKeepOrder([...historyMatches, ...baseMatches]);
+    const combined = [...new Set([...historyMatches, ...baseMatches])];
 
     return combined.slice(0, 6);
   }, [cmd, allowedSuggestions, historyStats]);
 
   const topHistory = useMemo(() => {
-    return sortHistoryStats(historyStats).slice(0, HISTORY_MAX);
+    return historyStats.slice(0, 5);
   }, [historyStats]);
 
   const [copied, setCopied] = useState(false);
@@ -407,155 +201,23 @@ export default function Home() {
     return () => clearTimeout(id);
   }, [out]);
 
-  const saveHistory = useCallback(
-    async (nextStats: HistoryStat[], nextRecent: string[]) => {
-      try {
-        const payload: StoredHistoryV2 = {
-          stats: nextStats,
-          recent: nextRecent,
-        };
-
-        await storage.setItem(HISTORY_KEY, JSON.stringify(payload));
-      } catch {}
-    },
-    [],
-  );
-
   const loadHistory = useCallback(async () => {
     try {
-      const raw = await storage.getItem(HISTORY_KEY);
-      if (!raw) return;
+      setHistory(await storage.loadHistory());
+    } catch {
+      setHistoryError("Historial en solo lectura. No se pudo recuperar o migrar.");
+    }
+  }, []);
 
-      const parsed = JSON.parse(raw);
-
-      if (Array.isArray(parsed)) {
-        const cleanedRecent = dedupeKeepOrder(
-          parsed
-            .map((x) =>
-              typeof x === "string" ? normalizeHistoryCommand(x) : "",
-            )
-            .filter((x) => x && isValidCommand(x)),
-        ).slice(0, HISTORY_MAX);
-
-        const legacyStats: HistoryStat[] = cleanedRecent.map(
-          (command, index) => ({
-            command,
-            count: 1,
-            lastUsedAt: Date.now() - index,
-          }),
-        );
-
-        setRecentHistory(cleanedRecent);
-        setHistoryStats(legacyStats);
-        void saveHistory(legacyStats, cleanedRecent);
-        return;
-      }
-
-      if (parsed && typeof parsed === "object") {
-        const statsRaw = Array.isArray(parsed.stats) ? parsed.stats : [];
-        const recentRaw = Array.isArray(parsed.recent) ? parsed.recent : [];
-
-        const cleanedStats: HistoryStat[] = statsRaw
-          .map((x: any) => ({
-            command:
-              typeof x?.command === "string"
-                ? normalizeHistoryCommand(x.command)
-                : "",
-            count:
-              typeof x?.count === "number" &&
-              Number.isFinite(x.count) &&
-              x.count > 0
-                ? Math.floor(x.count)
-                : 1,
-            lastUsedAt:
-              typeof x?.lastUsedAt === "number" && Number.isFinite(x.lastUsedAt)
-                ? x.lastUsedAt
-                : 0,
-          }))
-          .filter((x: HistoryStat) => !!x.command && isValidCommand(x.command));
-
-        const dedupedStatsMap = new Map<string, HistoryStat>();
-        for (const item of cleanedStats) {
-          const prev = dedupedStatsMap.get(item.command);
-          if (!prev) {
-            dedupedStatsMap.set(item.command, item);
-          } else {
-            dedupedStatsMap.set(item.command, {
-              command: item.command,
-              count: prev.count + item.count,
-              lastUsedAt: Math.max(prev.lastUsedAt, item.lastUsedAt),
-            });
-          }
-        }
-
-        const finalStats = Array.from(dedupedStatsMap.values());
-
-        const cleanedRecent = dedupeKeepOrder(
-          recentRaw
-            .map((x: any) =>
-              typeof x === "string" ? normalizeHistoryCommand(x) : "",
-            )
-            .filter((x: string) => !!x && isValidCommand(x)),
-        ).slice(0, HISTORY_MAX);
-
-        setHistoryStats(finalStats);
-        setRecentHistory(cleanedRecent);
-        void saveHistory(finalStats, cleanedRecent);
-      }
-    } catch {}
-  }, [saveHistory, isValidCommand]);
-
-  async function pushHistory(entry: string) {
-    const normalized = normalizeHistoryCommand(entry);
-    if (!normalized) return;
-    if (!isValidCommand(normalized)) return;
-
-    const now = Date.now();
-
-    setHistoryStats((prevStats) => {
-      const idx = prevStats.findIndex((x) => x.command === normalized);
-
-      let nextStats: HistoryStat[];
-      if (idx >= 0) {
-        nextStats = prevStats.map((item, i) =>
-          i === idx
-            ? {
-                ...item,
-                count: item.count + 1,
-                lastUsedAt: now,
-              }
-            : item,
-        );
-      } else {
-        nextStats = [
-          ...prevStats,
-          {
-            command: normalized,
-            count: 1,
-            lastUsedAt: now,
-          },
-        ];
-      }
-
-      setRecentHistory((prevRecent) => {
-        const nextRecent = dedupeKeepOrder([normalized, ...prevRecent]).slice(
-          0,
-          HISTORY_MAX,
-        );
-        void saveHistory(nextStats, nextRecent);
-        return nextRecent;
-      });
-
-      return nextStats;
-    });
-  }
-
-  async function clearHistory() {
-    setHistoryStats([]);
-    setRecentHistory([]);
+  async function pushHistory(line: string, ok: boolean) {
+    if (historyError) return;
+    const next = record(history, line, ok);
+    setHistory(next);
     try {
-      await storage.removeItem(HISTORY_KEY);
-    } catch {}
+      await storage.setItem(HISTORY_KEY, JSON.stringify(next));
+    } catch {
+      setHistoryError("No se pudo guardar el historial. Escritura suspendida.");
+    }
   }
 
   const checkBackend = useCallback(
@@ -572,51 +234,40 @@ export default function Home() {
 
       const request = (async () => {
         try {
-          const url = joinUrl(base, "/auth/verify");
-
-          const data = await postJson<VerifyResponse>(url, {
-            token: tok,
-          });
-
-          const ok =
-            data &&
-            typeof data === "object" &&
-            (data.ok === true ||
-              String(data.response ?? "").toUpperCase() === "TOKEN_OK");
-
-          if (!ok) {
-            setOnline(false);
-            await signOut();
-            router.replace("/login");
-            return false;
-          }
-
+          const data = await verify(base, { token: tok });
+          if (!active.current) return false;
           setOnline(true);
-          setRole(String(data.role ?? "").toUpperCase());
-
-          if (data.status) {
-            setSystemStatus(data.status);
-          }
+          setLoading(false);
+          setConnectionError("");
+          setRole(data.role?.toUpperCase() ?? "");
 
           if (!commandsLoadedRef.current) {
-            await fetchHelp();
+            try {
+              const items = await loadCatalog(async () => {
+                const help = await command(base, { token: tok, message: "HELP" });
+                if (!help.ok) throw new Error(help.response);
+                return parseHelp(help.response);
+              });
+              setCatalog(items);
+              commandsLoadedRef.current = true;
+            } catch {
+              setConnectionError("HELP no disponible. Se usa el catálogo local.");
+            }
           }
-
           return true;
-        } catch (error: any) {
-          const message = String(error?.message ?? "").toLowerCase();
-
-          setOnline(false);
-
-          if (
-            message.includes("token") ||
-            message.includes("unauthorized") ||
-            message.includes("no autorizado")
-          ) {
-            await signOut();
-            router.replace("/login");
+        } catch (error) {
+          if (!active.current) return false;
+          const denied = error instanceof ApiError && error.kind === "forbidden";
+          setOnline(denied);
+          setConnectionError(error instanceof Error ? error.message : "Error de conexión");
+          if (denied) setRole("");
+          if (error instanceof ApiError && error.kind === "unauthorized") {
+            try {
+              await signOut();
+            } catch {
+              setNotice("No se pudo eliminar la credencial vencida.");
+            }
           }
-
           return false;
         } finally {
           backendCheckPromiseRef.current = null;
@@ -627,7 +278,7 @@ export default function Home() {
 
       return request;
     },
-    [base, tok, signOut, fetchHelp],
+    [base, tok, signOut],
   );
 
   // =========================
@@ -637,6 +288,7 @@ export default function Home() {
   useEffect(() => {
     let cancelled = false;
 
+    active.current = true;
     async function initializeLocalState() {
       if (authLoading) return;
 
@@ -644,15 +296,7 @@ export default function Home() {
       setInitialized(false);
       commandsLoadedRef.current = false;
 
-      validCommandsRef.current = new Set([
-        ...FALLBACK_COMMANDS.user,
-        ...FALLBACK_COMMANDS.admin,
-      ]);
-
-      setAvailableCommands({
-        user: [...FALLBACK_COMMANDS.user],
-        admin: [...FALLBACK_COMMANDS.admin],
-      });
+      setCatalog(fromHelp(fallback));
 
       if (!tok) {
         setLoading(false);
@@ -687,6 +331,7 @@ export default function Home() {
     void initializeLocalState();
 
     return () => {
+      active.current = false;
       cancelled = true;
     };
   }, [authLoading, tok, loadHistory]);
@@ -736,124 +381,101 @@ export default function Home() {
     };
   }, []);
 
-  function renderCmdResult(data: CmdResponse) {
-    const time = new Date().toLocaleTimeString();
-    const prompt = `meribot@${String(data.role || "user").toLowerCase()} > ${data.command}${data.argument ? " " + data.argument : ""}`;
-    const statusLine = data.ok ? "[OK]" : "[ERROR]";
+  const locked = useRef(false);
+  const canUse = !!tok && !!base && !cmdLoading && !busy;
+  const canSend = !!cmd.trim() && canUse;
 
-    let body = data.response || "(sin respuesta)";
-
-    if (data.command === "STATUS" && data.response) {
-      try {
-        const parsed = JSON.parse(data.response);
-        body = [
-          `System: ${parsed.status} (${parsed.os})`,
-          `Uptime: ${parsed.uptime}`,
-          `CPU: ${parsed.cpu.toFixed(1)}%`,
-          `RAM: ${parsed.ram_used.toFixed(1)}GB / ${parsed.ram_total.toFixed(1)}GB`,
-        ].join("\n");
-      } catch (e) {}
-    }
-
-    return [
-      `[${time}]`,
-      prompt,
-      "",
-      statusLine,
-      "",
-      body,
-      "",
-      "--------------------------------",
-      "",
-    ].join("\n");
-  }
-
-  async function whoami() {
-    await executeCommand("WHOAMI");
-  }
-
-  async function sendCmd() {
-    const message = cmd.trim();
-
-    if (!message) {
-      Alert.alert("Falta comando", "Escribe un comando (ej: PING).");
-      return;
-    }
-
-    const data = await executeCommand(message);
-
-    if (data) {
-      await pushHistory(data.command || message);
-
-      await checkBackend("after_cmd");
-    }
-  }
-
-  function applyFirstSuggestion() {
-    if (cmdLoading) return false;
-    if (suggestions.length === 0) return false;
-
-    const s = suggestions[0];
-    setCmd(s === "PS" ? "PS " : s);
-    return true;
-  }
-
-  async function onSubmitSmart() {
-    const q = normalizeCmd(cmd).toUpperCase();
-    if (suggestions.length > 0 && q !== suggestions[0]) {
-      const s = suggestions[0];
-      setCmd(s === "PS" ? "PS " : s);
-      return;
-    }
-    await sendCmd();
-  }
-
-  async function repeatCommand(command: string) {
-    const data = await executeCommand(command);
-
-    if (data) {
-      await pushHistory(data.command || command);
-      await checkBackend("after_cmd");
-    }
-  }
-
-  async function logout() {
-    if (cmdLoading) return;
-
+  async function sendCmd(value = cmd) {
+    if (!canUse || !value.trim() || locked.current) return;
+    const { command: name, commandLine } = splitCommand(value);
+    const rules = policy(name, catalog);
+    locked.current = true;
+    setBusy(true);
     try {
-      await storage.removeItem(API_KEY);
-      await storage.removeItem(HISTORY_KEY);
-    } catch {}
+      if (rules.confirm && !await confirmAction(
+        rules.sensitive ? "Comando sensible" : rules.admin ? "Acción administrativa" : "Confirmar comando",
+        base + "\n" + commandLine,
+      )) return;
+      if (!active.current) return;
+      const data = await executeCommand(commandLine);
+      if (data && active.current) {
+        if (name === "VERSION" && data.ok) {
+          setSystemStatus(prev => ({ ...prev, version: data.response }));
+        }
+        await pushHistory(commandLine, data.ok);
+        void checkBackend("after_cmd");
+      }
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
 
-    await signOut();
-    setOut("");
-    setCmd("PING");
-    setRole("");
-    setHistoryStats([]);
-    setRecentHistory([]);
-    setLastCmdOk(null);
-    router.replace("/login");
+  function choose(name: string) {
+    setCmd(catalog.find(item => item.name === name)?.acceptsArgument ? name + " " : name);
+    setSelectedIndex(-1);
+  }
+
+  function onSubmitSmart() {
+    const suggestion = suggestions[selectedIndex] ?? suggestions[0];
+    if (suggestion && !allowedSuggestions.includes(cmd.trim().toUpperCase())) {
+      choose(suggestion);
+      return;
+    }
+    if (selectedIndex >= 0 && suggestions[selectedIndex]) {
+      choose(suggestions[selectedIndex]);
+      return;
+    }
+    void sendCmd();
+  }
+
+  const actions = {
+    logout: ["Cerrar sesión", "Se quitará solo el token de este dispositivo."],
+    history: ["Limpiar historial", "Se borrarán todos los comandos y argumentos guardados."],
+    forget: ["Olvidar MeriCore", "Se cerrará la sesión y se quitará la URL. Se conserva el historial."],
+    reset: ["Restablecer MeriPanel", "Se borrarán el token, la URL y todo el historial local."],
+    terminal: ["Limpiar terminal", "Se borrará la salida visible. Se conserva el historial."],
+  };
+
+  async function localAction(action: keyof typeof actions) {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    try {
+      const [title, detail] = actions[action];
+      if (!await confirmAction(title, detail) || !active.current) return;
+      setNotice("");
+      if (action === "terminal") {
+        setOut("");
+        setCopied(false);
+        setLastCmdOk(null);
+        return;
+      }
+      if (action === "history" || action === "reset") {
+        await storage.removeItem(HISTORY_KEY);
+        setHistory(emptyHistory());
+        setHistoryError("");
+        if (action === "history") return;
+      }
+      if (action === "forget" || action === "reset") await storage.removeItem(API_KEY);
+      await signOut();
+    } catch {
+      setNotice("No se pudo completar la acción local. Revisa el almacenamiento.");
+    } finally {
+      setBusy(false);
+      locked.current = false;
+    }
   }
 
   async function onCopy() {
-    if (!out || cmdLoading) return;
-
     try {
-      // @ts-ignore
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        // @ts-ignore
-        await navigator.clipboard.writeText(out);
-        showCopiedToast();
-        return;
-      }
-    } catch {}
-
-    Alert.alert("No disponible", "Copiar funciona solo en web por ahora.");
+      if (await Clipboard.setStringAsync(out) === false) throw new Error();
+      setNotice("");
+      showCopiedToast();
+    } catch {
+      setNotice("No se pudo copiar. Selecciona el texto de la terminal.");
+    }
   }
-
-  const canUse = !!tok && !!base && !cmdLoading;
-  const canSend = !!cmd.trim() && canUse;
-  const hasHistory = topHistory.length > 0 || recentHistory.length > 0;
 
   if (loading || authLoading) {
     return (
@@ -862,8 +484,6 @@ export default function Home() {
       </View>
     );
   }
-
-  // 🔴 SOLO TE MUESTRO DESDE EL RETURN (el resto estaba bien)
 
   return (
     <ScrollView
@@ -882,8 +502,8 @@ export default function Home() {
           {online === null
             ? "⚪ Estado: verificando..."
             : online
-              ? "🟢 Backend ONLINE"
-              : "🔴 Backend OFFLINE"}
+              ? "🟢 MeriCore ONLINE"
+              : "🔴 MeriCore OFFLINE"}
         </Text>
 
         <Pressable
@@ -899,30 +519,17 @@ export default function Home() {
         </Pressable>
       </View>
 
+      {!!connectionError && <Text style={styles.small}>{connectionError}</Text>}
       <Text style={styles.title}>MeriPanel</Text>
-
-      <Text style={styles.small}>API: {base || "(no configurada)"}</Text>
-
-      <Text style={styles.small}>Rol: {role || "(desconocido)"}</Text>
-
-      <View style={styles.row}>
-        <Pressable
-          style={[styles.btn, (!canUse || cmdLoading) && { opacity: 0.5 }]}
-          onPress={sendCmd}
-          disabled={!canUse || cmdLoading}
-        >
-          <Text style={styles.btnText}>
-            {cmdLoading ? "..." : cmd || "Enviar"}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          style={[styles.btn, styles.red]}
-          onPress={logout}
-          disabled={cmdLoading}
-        >
-          <Text style={styles.btnText}>Salir</Text>
-        </Pressable>
+      <Text style={styles.small}>{base} · Rol {role || "—"}</Text>
+      {systemStatus && (
+        <Text style={styles.small}>Últimos datos · {metrics(systemStatus)}</Text>
+      )}
+      <View style={styles.commandList}>
+        {["STATUS", "WHOAMI"].filter(name => allowedSuggestions.includes(name)).map(name => (
+          <CommandBadge key={name} label={name} onPress={sendCmd} disabled={!canUse} />
+        ))}
+        <CommandBadge label="Cerrar sesión" onPress={() => localAction("logout")} disabled={busy} />
       </View>
 
       <Text style={styles.label}>Comando</Text>
@@ -932,13 +539,7 @@ export default function Home() {
         value={cmd}
         onChangeText={(text) => {
           setCmd(text);
-        }}
-        onEndEditing={() => {
-          const upper = normalizeCmd(cmd).toUpperCase();
-
-          if (suggestions.length === 1 && upper !== suggestions[0]) {
-            setCmd(suggestions[0]);
-          }
+          setSelectedIndex(-1);
         }}
         onKeyPress={({ nativeEvent }) => {
           const key = nativeEvent.key;
@@ -954,13 +555,9 @@ export default function Home() {
               prev > 0 ? prev - 1 : suggestions.length - 1,
             );
           }
-
-          if (key === "Enter" && selectedIndex >= 0) {
-            setCmd(suggestions[selectedIndex]);
-            setSelectedIndex(-1);
-          }
         }}
-        autoCapitalize="characters"
+        autoCapitalize="none"
+        autoCorrect={false}
         onSubmitEditing={onSubmitSmart}
         returnKeyType="send"
         editable={!cmdLoading}
@@ -974,7 +571,7 @@ export default function Home() {
             <Pressable
               key={s}
               disabled={cmdLoading}
-              onPress={() => setCmd(s === "PS" ? "PS " : s)}
+              onPress={() => choose(s)}
               style={({ pressed }) => [
                 styles.chip,
                 pressed && { opacity: 0.85 },
@@ -995,102 +592,10 @@ export default function Home() {
                 ]}
               >
                 {s}
-                {historyStats.find((h) => h.command === s)
-                  ? ` (${historyStats.find((h) => h.command === s)?.count})`
-                  : ""}
+                {usage.get(s) ? " (" + usage.get(s) + ")" : ""}
               </Text>
             </Pressable>
           ))}
-        </View>
-      )}
-
-      {/* ========================= */}
-      {/* HELP PANEL */}
-      {/* ========================= */}
-
-      <View style={styles.helpPanel}>
-        <Text style={styles.helpPanelTitle}>Comandos disponibles</Text>
-
-        <View style={styles.commandSection}>
-          <Text style={styles.commandSectionTitle}>USER</Text>
-
-          <View style={styles.commandList}>
-            {availableCommands.user.map((cmdItem) => (
-              <CommandBadge
-                key={cmdItem}
-                label={cmdItem}
-                onPress={(c) => setCmd(c === "PS" ? "PS " : c)}
-                disabled={cmdLoading}
-              />
-            ))}
-          </View>
-        </View>
-
-        {role === "ADMIN" && (
-          <View style={styles.commandSection}>
-            <Text style={styles.commandSectionTitle}>ADMIN</Text>
-
-            <View style={styles.commandList}>
-              {availableCommands.admin.map((cmdItem) => (
-                <CommandBadge
-                  key={cmdItem}
-                  label={cmdItem}
-                  onPress={(c) => setCmd(c === "PS" ? "PS " : c)}
-                  disabled={cmdLoading}
-                />
-              ))}
-            </View>
-          </View>
-        )}
-      </View>
-
-      {/* ========================= */}
-      {/* HISTORY */}
-      {/* ========================= */}
-
-      {hasHistory && (
-        <View style={styles.historyBox}>
-          <View style={styles.historyHeader}>
-            <Text style={styles.historyTitle}>Historial inteligente</Text>
-
-            <Pressable onPress={clearHistory} disabled={cmdLoading}>
-              <Text style={styles.historyClear}>Limpiar</Text>
-            </Pressable>
-          </View>
-
-          {topHistory.length > 0 && (
-            <View style={styles.historySection}>
-              <Text style={styles.historySectionTitle}>Más usados</Text>
-
-              <View style={styles.historyList}>
-                {topHistory.map((item) => (
-                  <View key={item.command} style={styles.historyRow}>
-                    <View style={styles.historyInfo}>
-                      <Text style={styles.historyCommand}>{item.command}</Text>
-
-                      <Text style={styles.historyMeta}>Usos: {item.count}</Text>
-                    </View>
-
-                    <View style={styles.historyActions}>
-                      <Pressable
-                        onPress={() => setCmd(item.command)}
-                        style={styles.secondaryBtn}
-                      >
-                        <Text style={styles.secondaryBtnText}>Cargar</Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => repeatCommand(item.command)}
-                        style={styles.repeatBtn}
-                      >
-                        <Text style={styles.repeatBtnText}>Repetir</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ))}
-              </View>
-            </View>
-          )}
         </View>
       )}
 
@@ -1101,7 +606,7 @@ export default function Home() {
             opacity: 0.5,
           },
         ]}
-        onPress={sendCmd}
+        onPress={() => sendCmd()}
         disabled={!canSend || cmdLoading}
       >
         <Text style={styles.btnText}>
@@ -1109,7 +614,11 @@ export default function Home() {
         </Text>
       </Pressable>
 
-      <Text style={styles.label}>Salida</Text>
+      <View style={styles.commandList}>
+        <CommandBadge label={copied ? "Copiado ✓" : "Copiar salida"} onPress={onCopy} disabled={!out || busy} />
+        <CommandBadge label="Limpiar terminal" onPress={() => localAction("terminal")} disabled={!out || busy} />
+      </View>
+      {!!notice && <Text style={styles.small}>{notice}</Text>}
 
       <View
         style={[
@@ -1123,10 +632,117 @@ export default function Home() {
           style={styles.outBox}
           contentContainerStyle={styles.outBoxContent}
         >
-          <Text style={styles.outText}>
+          <Text selectable style={styles.outText}>
             {out || "meribot@panel > esperando comando..."}
           </Text>
         </ScrollView>
+      </View>
+
+      {/* ========================= */}
+      {/* HELP PANEL */}
+      {/* ========================= */}
+
+      <View style={styles.helpPanel}>
+        <Text style={styles.helpPanelTitle}>Comandos disponibles</Text>
+
+        <View style={styles.commandSection}>
+          <Text style={styles.commandSectionTitle}>USER</Text>
+
+          <View style={styles.commandList}>
+            {allowedSuggestions.filter(name => !policy(name, catalog).admin).map((cmdItem) => (
+              <CommandBadge
+                key={cmdItem}
+                label={cmdItem}
+                onPress={choose}
+                disabled={cmdLoading}
+              />
+            ))}
+          </View>
+        </View>
+
+        {role === "ADMIN" && (
+          <View style={styles.commandSection}>
+            <Text style={styles.commandSectionTitle}>ADMIN</Text>
+
+            <View style={styles.commandList}>
+              {allowedSuggestions.filter(name => policy(name, catalog).admin).map((cmdItem) => (
+                <CommandBadge
+                  key={cmdItem}
+                  label={cmdItem}
+                  onPress={choose}
+                  disabled={cmdLoading}
+                />
+              ))}
+            </View>
+          </View>
+        )}
+      </View>
+
+      {/* ========================= */}
+      {/* HISTORY */}
+      {/* ========================= */}
+
+      {(history.stats.length > 0 || !!historyError) && (
+        <View style={styles.historyBox}>
+          <View style={styles.historyHeader}>
+            <Text style={styles.historyTitle}>Historial inteligente</Text>
+
+          </View>
+
+          {!!historyError && <Text style={styles.small}>{historyError}</Text>}
+          {recentHistory.length > 0 && (
+            <View style={styles.historySection}>
+              <Text style={styles.historySectionTitle}>Recientes · tocar para cargar</Text>
+              {recentHistory.slice(0, 3).map(line => (
+                <Pressable key={line} onPress={() => choose(line)} disabled={busy}>
+                  <Text numberOfLines={1} style={styles.historyCommand}>{line}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+          {topHistory.length > 0 && (
+            <View style={styles.historySection}>
+              <Text style={styles.historySectionTitle}>Más usados</Text>
+
+              <View style={styles.historyList}>
+                {topHistory.map((item) => (
+                  <View key={item.commandLine} style={styles.historyRow}>
+                    <View style={styles.historyInfo}>
+                      <Text style={styles.historyCommand}>{item.commandLine}</Text>
+
+                      <Text style={styles.historyMeta}>Usos: {item.count} {item.lastResultOk === null ? "" : item.lastResultOk ? "· OK" : "· Error"}</Text>
+                    </View>
+
+                    <View style={styles.historyActions}>
+                      <Pressable
+                        onPress={() => choose(item.commandLine)}
+                        style={styles.secondaryBtn}
+                      >
+                        <Text style={styles.secondaryBtnText}>Cargar</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => sendCmd(item.commandLine)}
+                        style={styles.repeatBtn}
+                      >
+                        <Text style={styles.repeatBtnText}>Repetir</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
+      <View style={styles.commandList}>
+        {(["history", "forget", "reset"] as const).map(action => (
+          <Pressable key={action} style={styles.secondaryBtn} disabled={busy}
+            onPress={() => localAction(action)}>
+            <Text style={styles.secondaryBtnText}>{actions[action][0]}</Text>
+          </Pressable>
+        ))}
       </View>
     </ScrollView>
   );
