@@ -106,9 +106,10 @@ export default function Home() {
   // COMMAND HANDLER
   // =========================
 
-  const { executeCommand, cmdLoading } = useCommandHandler({
+  const { executeCommand, cmdLoading, cancelCommand } = useCommandHandler({
     base,
     token: tok,
+    saveResult: pushHistory,
 
     onResult: (text) => {
       appendOutput(text);
@@ -260,6 +261,7 @@ export default function Home() {
           if (denied) setRole("");
           if (error instanceof ApiError && error.kind === "unauthorized") {
             try {
+              cancelCommand();
               await signOut();
             } catch {
               setNotice("No se pudo eliminar la credencial vencida.");
@@ -275,7 +277,7 @@ export default function Home() {
 
       return request;
     },
-    [base, tok, signOut],
+    [base, tok, signOut, cancelCommand],
   );
 
   // =========================
@@ -390,17 +392,16 @@ export default function Home() {
     locked.current = true;
     setBusy(true);
     try {
-      if (rules.confirm && !await confirmAction(
+      const confirm = rules.confirm ? () => confirmAction(
         rules.sensitive ? "Comando sensible" : rules.admin ? "Acción administrativa" : "Confirmar comando",
         base + "\n" + commandLine,
-      )) return;
+      ) : undefined;
       if (!active.current) return;
-      const data = await executeCommand(commandLine);
+      const data = await executeCommand(commandLine, confirm);
       if (data && active.current) {
         if (name === "VERSION" && data.ok) {
           setSystemStatus(prev => ({ ...prev, version: data.response }));
         }
-        await pushHistory(commandLine, data.ok);
         void checkBackend("after_cmd");
       }
     } finally {
@@ -456,6 +457,7 @@ export default function Home() {
         if (action === "history") return;
       }
       if (action === "forget" || action === "reset") await storage.removeItem(API_KEY);
+      cancelCommand();
       await signOut();
     } catch {
       setNotice("No se pudo completar la acción local. Revisa el almacenamiento.");
