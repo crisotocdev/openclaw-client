@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
-import { ApiError, command, parseHelp, verify, type StatusResponse } from "@/api";
-import { fallback, fromHelp, loadCatalog, policy } from "@/catalog";
+import { ApiError, verify, type StatusResponse } from "@/api";
+import { fallback, fromHelp, loadCatalog, policy, visible } from "@/catalog";
 import { confirmAction } from "@/confirm";
 import { emptyHistory, record, splitCommand } from "@/history";
 import { storage, API_KEY, HISTORY_KEY } from "@/storage";
@@ -27,10 +27,12 @@ const CHECK_INTERVAL_MS = 10000;
 
 function CommandBadge({
   label,
+  sensitive,
   onPress,
   disabled,
 }: {
   label: string;
+  sensitive?: boolean;
   onPress?: (cmd: string) => void;
   disabled?: boolean;
 }) {
@@ -46,7 +48,7 @@ function CommandBadge({
         disabled && { opacity: 0.3 },
       ]}
     >
-      <Text style={styles.commandBadgeText}>{label}</Text>
+      <Text style={styles.commandBadgeText}>{label}{sensitive ? " (sensible)" : ""}</Text>
     </Pressable>
   );
 }
@@ -89,7 +91,7 @@ export default function Home() {
   const outScrollRef = useRef<ScrollView | null>(null);
 
   const backendCheckPromiseRef = useRef<Promise<boolean> | null>(null);
-  const commandsLoadedRef = useRef(false);
+  const catalogRole = useRef<string | null>(null);
 
   const active = useRef(true);
 
@@ -124,9 +126,7 @@ export default function Home() {
     },
   });
 
-  const allowedSuggestions = useMemo(() => catalog
-    .filter(item => role === "ADMIN" || !policy(item.name, catalog).admin)
-    .map(item => item.name), [catalog, role]);
+  const allowedSuggestions = useMemo(() => visible(catalog, role).map(item => item.command), [catalog, role]);
 
   const historyStats = useMemo(() => history.stats
     .filter(item => allowedSuggestions.includes(item.command))
@@ -221,7 +221,7 @@ export default function Home() {
   }
 
   const checkBackend = useCallback(
-    (_reason: string): Promise<boolean> => {
+    (reason: string): Promise<boolean> => {
       if (!base || !tok) {
         setOnline(null);
         return Promise.resolve(false);
@@ -239,19 +239,16 @@ export default function Home() {
           setOnline(true);
           setLoading(false);
           setConnectionError("");
-          setRole(data.role?.toUpperCase() ?? "");
+          const verifiedRole = data.role?.toUpperCase() ?? "";
+          setRole(verifiedRole);
 
-          if (!commandsLoadedRef.current) {
-            try {
-              const items = await loadCatalog(async () => {
-                const help = await command(base, { token: tok, message: "HELP" });
-                if (!help.ok) throw new Error(help.response);
-                return parseHelp(help.response);
-              });
-              setCatalog(items);
-              commandsLoadedRef.current = true;
-            } catch {
-              setConnectionError("HELP no disponible. Se usa el catálogo local.");
+          if (catalogRole.current !== verifiedRole || reason === "manual") {
+            const result = await loadCatalog(base, tok, verifiedRole);
+            if (!active.current) return false;
+            setCatalog(result.items);
+            catalogRole.current = result.source === "local" ? null : verifiedRole;
+            if (result.source === "local") {
+              setConnectionError("Se usa el catálogo local. No se pudo consultar MeriCore.");
             }
           }
           return true;
@@ -294,7 +291,8 @@ export default function Home() {
 
       setLoading(true);
       setInitialized(false);
-      commandsLoadedRef.current = false;
+      catalogRole.current = null;
+      setRole("");
 
       setCatalog(fromHelp(fallback));
 
@@ -412,7 +410,7 @@ export default function Home() {
   }
 
   function choose(name: string) {
-    setCmd(catalog.find(item => item.name === name)?.acceptsArgument ? name + " " : name);
+    setCmd(policy(name, catalog).acceptsArgument ? name + " " : name);
     setSelectedIndex(-1);
   }
 
@@ -527,7 +525,7 @@ export default function Home() {
       )}
       <View style={styles.commandList}>
         {["STATUS", "WHOAMI"].filter(name => allowedSuggestions.includes(name)).map(name => (
-          <CommandBadge key={name} label={name} onPress={sendCmd} disabled={!canUse} />
+          <CommandBadge key={name} label={name} sensitive={policy(name, catalog).sensitive} onPress={sendCmd} disabled={!canUse} />
         ))}
         <CommandBadge label="Cerrar sesión" onPress={() => localAction("logout")} disabled={busy} />
       </View>
@@ -591,7 +589,7 @@ export default function Home() {
                   },
                 ]}
               >
-                {s}
+                {s}{policy(s, catalog).sensitive ? " (sensible)" : ""}
                 {usage.get(s) ? " (" + usage.get(s) + ")" : ""}
               </Text>
             </Pressable>
@@ -653,6 +651,7 @@ export default function Home() {
               <CommandBadge
                 key={cmdItem}
                 label={cmdItem}
+                sensitive={policy(cmdItem, catalog).sensitive}
                 onPress={choose}
                 disabled={cmdLoading}
               />
@@ -669,6 +668,7 @@ export default function Home() {
                 <CommandBadge
                   key={cmdItem}
                   label={cmdItem}
+                  sensitive={policy(cmdItem, catalog).sensitive}
                   onPress={choose}
                   disabled={cmdLoading}
                 />
