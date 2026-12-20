@@ -44,7 +44,7 @@ function parseObject(text: string): Record<string, unknown> {
   return invalid();
 }
 
-async function post(base: string, path: "/auth/verify" | "/cmd",
+async function post(base: string, path: "/auth/verify" | "/cmd" | "/api/v1/tools",
   body: AuthVerifyRequest | CommandRequest, timeout: number) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -110,4 +110,46 @@ export function parseHelp(text: string): HelpResponse {
   const user = names(data.user);
   if (!user.length) invalid();
   return { user, admin: names(data.admin) };
+}
+
+export type Role = "USER" | "ADMIN";
+export type ToolView = {
+  id: string;
+  command: string;
+  name: string;
+  description: string;
+  category: string;
+  minimumRole: Role;
+  min_role: Role;
+  acceptsArgument: boolean;
+  accepts_argument: boolean;
+  sensitive: boolean;
+  requiresConfirmation: boolean;
+  requires_confirmation: boolean;
+};
+export type ToolsResponse = { ok: true; role: Role; tools: ToolView[] };
+
+function isRole(value: unknown): value is Role {
+  return value === "USER" || value === "ADMIN";
+}
+
+function isTool(value: unknown): value is ToolView {
+  if (!value || typeof value !== "object") return false;
+  const t = value as Record<string, unknown>;
+  return typeof t.id === "string" && !!t.id.trim() &&
+    typeof t.command === "string" && /^\S+$/.test(t.command) &&
+    typeof t.name === "string" && !!t.name.trim() &&
+    typeof t.description === "string" && typeof t.category === "string" &&
+    isRole(t.minimumRole) && t.minimumRole === t.min_role &&
+    typeof t.acceptsArgument === "boolean" && t.acceptsArgument === t.accepts_argument &&
+    typeof t.sensitive === "boolean" &&
+    typeof t.requiresConfirmation === "boolean" && t.requiresConfirmation === t.requires_confirmation;
+}
+
+export async function listTools(base: string, body: AuthVerifyRequest): Promise<ToolsResponse> {
+  const { ok, role, tools } = await post(base, "/api/v1/tools", body, 5000);
+  if (ok !== true || !isRole(role) || !Array.isArray(tools) || !tools.length ||
+      !tools.every(isTool) ||
+      new Set(tools.map(t => t.command.toUpperCase())).size !== tools.length) invalid();
+  return { ok, role, tools };
 }
