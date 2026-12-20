@@ -1,5 +1,6 @@
-import { command, type CommandResponse, parseStatus, type StatusResponse } from "@/api";
-import { useRef, useState } from "react";
+import { type CommandResponse, parseStatus, type StatusResponse } from "@/api";
+import { runCommand, type LocalConfirmation } from "@/commandFlow";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function metrics(status: StatusResponse) {
   const gb = (mb?: number) => mb == null ? "—" : (mb / 1024).toFixed(1);
@@ -23,22 +24,29 @@ function renderCmdResult(data: CommandResponse, line: string, status?: StatusRes
 type Options = {
   base: string;
   token: string;
+  saveResult: (message: string, ok: boolean) => Promise<void>;
   onResult: (text: string) => void;
   onStatus: (status: StatusResponse) => void;
   onOk: (ok: boolean) => void;
   onError: (error: unknown) => void;
 };
 
-export function useCommandHandler({ base, token, onResult, onStatus, onOk, onError }: Options) {
+export function useCommandHandler({ base, token, saveResult, onResult, onStatus, onOk, onError }: Options) {
   const [cmdLoading, setCmdLoading] = useState(false);
-  const executing = useRef(false);
+  const executing = useRef<AbortController | null>(null);
+  const cancelCommand = useCallback(() => executing.current?.abort(), []);
+  useEffect(() => cancelCommand, [base, token, cancelCommand]);
 
-  async function executeCommand(message: string) {
+  async function executeCommand(message: string, confirm?: LocalConfirmation) {
     if (executing.current || !base || !token || !message) return;
-    executing.current = true;
+    const controller = new AbortController();
+    executing.current = controller;
     setCmdLoading(true);
     try {
-      const data = await command(base, { token, message });
+      const data = await runCommand({
+        base, token, message, confirm, saveResult, signal: controller.signal,
+      });
+      if (!data || controller.signal.aborted) return;
       let status: StatusResponse | undefined;
       if (data.ok && data.command.toUpperCase() === "STATUS") {
         status = parseStatus(data.response);
@@ -48,13 +56,14 @@ export function useCommandHandler({ base, token, onResult, onStatus, onOk, onErr
       onOk(data.ok);
       return data;
     } catch (error) {
+      if (controller.signal.aborted) return;
       onOk(false);
       onError(error);
     } finally {
-      executing.current = false;
+      executing.current = null;
       setCmdLoading(false);
     }
   }
 
-  return { executeCommand, cmdLoading };
+  return { executeCommand, cmdLoading, cancelCommand };
 }

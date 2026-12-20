@@ -1,3 +1,4 @@
+import { runCommand } from "./commandFlow.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { command, parseHelp, parseStatus, verify } from "./api.ts";
@@ -194,3 +195,164 @@ for (const source of ["tools", "HELP"]) {
     assert.equal(calls.length, source === "HELP" ? 2 : 1);
   });
 }
+
+const required = "CONFIRMATION_REQUIRED";
+const challenge = {
+  ok: false, role: "ADMIN", command: "PS", argument: "GET_TIME",
+  code: required, response: required, confirmationId: "a".repeat(64), expiresInSeconds: 60,
+};
+const success = { ok: true, response: "done" };
+
+function operation(t, ...responses) {
+  const calls = intercept(t, ...responses.map(value =>
+    typeof value === "function" ? value : () => Response.json(value)));
+  const state = { calls, history: emptyHistory(), writes: [], dialogs: 0 };
+  const controller = new AbortController();
+  const options = {
+    base, token, message: "PS GET_TIME", signal: controller.signal,
+    confirm: async () => { state.dialogs++; return true; },
+    async saveResult(line, ok) {
+      state.history = record(state.history, line, ok);
+      state.writes.push(JSON.stringify(state.history));
+    },
+  };
+  return Object.assign(state, {
+    run: overrides => runCommand({ ...options, ...overrides }),
+    logout: () => controller.abort(),
+  });
+}
+
+test("PING ejecuta una vez sin pedir permiso", async t => {
+  const op = operation(t, { ok: true, response: "PONG" });
+  assert.equal((await op.run({ message: "PING", confirm: undefined })).response, "PONG");
+  assert.equal(op.calls.length, 1);
+  assert.equal(op.dialogs, 0);
+});
+
+test("cancelar localmente evita /cmd e historial", async t => {
+  const op = operation(t);
+  assert.equal(await op.run({ confirm: async () => false }), undefined);
+  assert.equal(op.calls.length, 0);
+  assert.equal(op.writes.length, 0);
+});
+
+test("legacy ejecuta directamente tras una sola confirmacion", async t => {
+  const op = operation(t, success);
+  assert.equal((await op.run()).ok, true);
+  assert.equal(op.dialogs, 1);
+  assert.deepEqual(op.calls, [["cmd", "POST", { token, message: "PS GET_TIME" }]]);
+});
+
+test("desafio conserva mensaje exacto, token y argumentos V3 sin persistir el ID", async t => {
+  const message = 'PS GET_TIME "A  b"';
+  const op = operation(t, { ...challenge, argument: message.slice(3) }, success);
+  const result = await op.run({ message });
+  assert.equal(op.dialogs, 1);
+  assert.deepEqual(op.calls, [
+    ["cmd", "POST", { token, message }],
+    ["cmd", "POST", { token, message, confirmationId: challenge.confirmationId }],
+  ]);
+  assert.equal(result.response, "done");
+  assert.equal(op.writes.length, 1);
+  assert.equal(op.history.stats.length, 1);
+  const [entry] = op.history.stats;
+  assert.equal(entry.commandLine, message);
+  assert.equal(entry.argument, message.slice(3));
+  assert.equal(entry.count, 1);
+  assert.equal(entry.lastResultOk, true);
+  const exposed = JSON.stringify([op.writes, result]);
+  assert.ok(!exposed.includes(required) && !exposed.includes(challenge.confirmationId));
+  assert.ok(!exposed.includes("confirmationId"));
+});
+
+test("rechazo final de PS se registra una sola vez", async t => {
+  const op = operation(t, { ...challenge, argument: "Get-Process" },
+    { ok: false, response: "ACCION_NO_PERMITIDA" });
+  const result = await op.run({ message: "PS Get-Process" });
+  assert.equal(result.response, "ACCION_NO_PERMITIDA");
+  assert.equal(op.calls.length, 2);
+  assert.equal(op.history.stats.length, 1);
+  assert.equal(op.history.stats[0].count, 1);
+  assert.equal(op.history.stats[0].lastResultOk, false);
+});
+
+for (const code of ["INVALID_CONFIRMATION", "CONFIRMATION_UNAVAILABLE"]) {
+  test(code + " termina sin reintentar", async t => {
+    const op = operation(t, challenge, { ok: false, response: code, code });
+    assert.equal((await op.run()).response, code);
+    assert.equal(op.calls.length, 2);
+    assert.equal(op.history.stats[0].lastResultOk, false);
+  });
+}
+
+test("un segundo desafio se descarta sin tercera solicitud ni historial", async t => {
+  const op = operation(t, challenge, challenge);
+  await assert.rejects(op.run(), { kind: "invalid" });
+  assert.equal(op.calls.length, 2);
+  assert.equal(op.writes.length, 0);
+});
+
+for (const [field, value] of [
+  ["confirmationId", undefined], ["confirmationId", ""], ["confirmationId", "bad"],
+  ["confirmationId", "z".repeat(64)], ["confirmationId", 123],
+  ["expiresInSeconds", 0], ["expiresInSeconds", undefined], ["expiresInSeconds", 0.5],
+  ["command", "OTHER"], ["argument", "WHOAMI"], ["ok", true], ["code", undefined],
+]) {
+  test("desafio invalido " + field + " (" + typeof value + ", " + String(value).length + ")", async t => {
+    const op = operation(t, { ...challenge, [field]: value });
+    await assert.rejects(op.run(), { kind: "invalid" });
+    assert.equal(op.calls.length, 1);
+    assert.equal(op.writes.length, 0);
+  });
+}
+
+test("sin consentimiento previo no se responde al desafio", async t => {
+  const op = operation(t, challenge);
+  await assert.rejects(op.run({ confirm: undefined }), { kind: "invalid" });
+  assert.equal(op.calls.length, 1);
+});
+
+test("USER recibe FORBIDDEN y nunca reenvia", async t => {
+  const op = operation(t, { role: "USER", ok: false, response: "FORBIDDEN" });
+  assert.equal((await op.run()).response, "FORBIDDEN");
+  assert.equal(op.calls.length, 1);
+});
+
+test("cerrar sesion con un desafio pendiente impide reenviar o reutilizar el ID", async t => {
+  const op = operation(t, () => { op.logout(); return Response.json(challenge); }, success);
+  assert.equal(await op.run(), undefined);
+  assert.equal(op.calls.length, 1);
+  assert.equal(op.writes.length, 0);
+  await op.run({ signal: new AbortController().signal, token: "new" });
+  assert.deepEqual(op.calls[1][2], { token: "new", message: "PS GET_TIME" });
+});
+
+for (const [kind, failure] of [
+  ["unauthorized", () => http(401)], ["offline", () => { throw new Error("offline"); }],
+]) {
+  test("segunda solicitud propaga " + kind + " sin guardar el desafio", async t => {
+    const op = operation(t, challenge, failure, success);
+    await assert.rejects(op.run(), { kind });
+    assert.equal(op.calls.length, 2);
+    assert.equal(op.writes.length, 0);
+    if (kind === "offline") {
+      await op.run();
+      assert.deepEqual(op.calls[2][2], { token, message: "PS GET_TIME" });
+    }
+  });
+}
+
+test("texto CONFIRMATION_REQUIRED sin codigo no se reenvia ni se registra", async t => {
+  const op = operation(t, { ok: false, response: required });
+  await assert.rejects(op.run(), { kind: "invalid" });
+  assert.equal(op.calls.length, 1);
+  assert.equal(op.writes.length, 0);
+});
+
+test("un ID reflejado en la respuesta final no llega a la terminal", async t => {
+  const op = operation(t, challenge, { ok: false, response: "error " + challenge.confirmationId });
+  await assert.rejects(op.run(), error =>
+    error.kind === "invalid" && !error.message.includes(challenge.confirmationId));
+  assert.equal(op.calls.length, 2);
+  assert.equal(op.writes.length, 0);
+});

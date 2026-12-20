@@ -1,12 +1,15 @@
 export type AuthVerifyRequest = { token: string };
 export type AuthVerifyResponse = { ok?: boolean; response?: string; role?: string };
-export type CommandRequest = AuthVerifyRequest & { message: string };
+export type CommandRequest = AuthVerifyRequest & { message: string; confirmationId?: string };
 export type CommandResponse = {
   ok: boolean;
   role: string;
   command: string;
   argument: string;
   response: string;
+  code?: string;
+  confirmationId?: string;
+  expiresInSeconds?: number;
 };
 export type StatusResponse = {
   status?: string;
@@ -45,8 +48,10 @@ function parseObject(text: string): Record<string, unknown> {
 }
 
 async function post(base: string, path: "/auth/verify" | "/cmd" | "/api/v1/tools",
-  body: AuthVerifyRequest | CommandRequest, timeout: number) {
+  body: AuthVerifyRequest | CommandRequest, timeout: number, signal?: AbortSignal) {
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel);
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const res = await fetch(base.trim().replace(/\/+$/, "") + path, {
@@ -65,6 +70,7 @@ async function post(base: string, path: "/auth/verify" | "/cmd" | "/api/v1/tools
     if (controller.signal.aborted) throw new ApiError("timeout", "Tiempo de espera agotado");
     throw new ApiError("offline", "Sin conexión con MeriCore");
   } finally {
+    signal?.removeEventListener("abort", cancel);
     clearTimeout(timer);
   }
 }
@@ -77,13 +83,34 @@ export async function verify(base: string, body: AuthVerifyRequest): Promise<Aut
   return data as AuthVerifyResponse;
 }
 
-export async function command(base: string, body: CommandRequest): Promise<CommandResponse> {
-  const data = await post(base, "/cmd", body, 30000);
+export async function command(base: string, body: CommandRequest, signal?: AbortSignal): Promise<CommandResponse> {
+  const data = await post(base, "/cmd", body, 30000, signal);
   if (typeof data.ok !== "boolean" || typeof data.response !== "string") invalid();
-  const [name, ...args] = body.message.split(" ");
+  const [name, ...args] = body.message.trim().split(" ");
+  const { code, confirmationId, expiresInSeconds } = data;
+  if (code !== undefined && typeof code !== "string") invalid();
+  if (code === "CONFIRMATION_REQUIRED") {
+    if (body.confirmationId || data.ok || data.response !== code || !isRole(data.role) ||
+        data.command !== name.toUpperCase() || data.argument !== args.join(" ") ||
+        typeof confirmationId !== "string" || !/^[0-9a-f]{64}$/.test(confirmationId) ||
+        typeof expiresInSeconds !== "number" || !Number.isSafeInteger(expiresInSeconds) ||
+        expiresInSeconds <= 0) {
+      throw new ApiError("invalid", "Desafío de confirmación no válido de MeriCore");
+    }
+    return { ok: false, role: data.role, command: data.command, argument: data.argument,
+      response: code, code, confirmationId, expiresInSeconds };
+  }
+  // Never forward challenge metadata or an echoed identifier to the terminal.
+  const sentId = body.confirmationId;
+  if (data.response === "CONFIRMATION_REQUIRED" || confirmationId !== undefined ||
+      expiresInSeconds !== undefined || (sentId && Object.values(data).some(value =>
+        typeof value === "string" && value.includes(sentId)))) invalid();
+
+  const rejection = code === "INVALID_CONFIRMATION" || code === "CONFIRMATION_UNAVAILABLE";
   return {
-    ok: data.ok,
-    response: data.response,
+    ok: rejection ? false : data.ok,
+    code,
+    response: rejection ? code : data.response,
     command: typeof data.command === "string" && data.command || name,
     argument: typeof data.argument === "string" ? data.argument : args.join(" "),
     role: typeof data.role === "string" ? data.role : "",
