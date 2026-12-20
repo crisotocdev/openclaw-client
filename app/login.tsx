@@ -2,13 +2,13 @@ import { verify } from "@/api";
 import { storage, API_KEY } from "@/storage";
 import { router } from "expo-router";
 import React, { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useAuth } from "../auth/AuthContext";
 
 export default function Login() {
     const { signIn } = useAuth();
 
-    const [apiBase, setApiBase] = useState("http://127.0.0.1:8080");
+    const [apiBase, setApiBase] = useState(Platform.OS === "android" ? "" : "http://127.0.0.1:8080");
     const [token, setToken] = useState("");
     const [saving, setSaving] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string>("");
@@ -88,7 +88,7 @@ export default function Login() {
                 </View>
             )}
 
-            <Text style={styles.hint}>En Web puedes usar 127.0.0.1. En celular luego usaremos IP/Tailscale.</Text>
+            <Text style={styles.hint}>En celular usa la IP del PC en la misma red Wi-Fi y el puerto de MeriCore.</Text>
         </View>
     );
 }
